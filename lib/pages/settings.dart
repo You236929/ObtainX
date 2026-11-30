@@ -31,6 +31,7 @@ import 'package:obtainium/installers/shizuku_plugin.dart';
 import 'package:obtainium/main.dart';
 import 'package:obtainium/app_sources/github.dart';
 import 'package:obtainium/app_sources/gitee.dart';
+import 'package:obtainium/app_sources/gitcode.dart';
 import 'package:obtainium/app_sources/gitlab.dart';
 import 'package:obtainium/providers/apps_provider.dart';
 import 'package:obtainium/providers/external_install_bridge.dart';
@@ -160,7 +161,8 @@ class SettingsPageState extends State<SettingsPage> {
             (sourceSpecificState.isGithubDirty ||
                 sourceSpecificState.isGitlabDirty ||
                 sourceSpecificState.isCodebergDirty ||
-                sourceSpecificState.isGiteeDirty)) ||
+                sourceSpecificState.isGiteeDirty ||
+                sourceSpecificState.isGitcodeDirty)) ||
         (integrationsState?.isVirusTotalApiKeyDirty ?? false);
     if (hasUnsavedChanges) {
       final bool? discard = await showDialog<bool>(
@@ -2170,6 +2172,7 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
   late final TextEditingController _gitlabPatController;
   late final TextEditingController _codebergTokenController;
   late final TextEditingController _giteeTokenController;
+  late final TextEditingController _gitcodeTokenController;
   // Stored pref values as of the last sync, so [didChangeDependencies] can tell
   // an external write (a backup import rewrites these keys with no user
   // involvement) apart from the user's own unsaved typing.
@@ -2178,10 +2181,12 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
   String _storedGitlabPat = '';
   String _storedCodebergToken = '';
   String _storedGiteeToken = '';
+  String _storedGitcodeToken = '';
   bool _githubChecking = false;
   bool _gitlabChecking = false;
   bool _codebergChecking = false;
   bool _giteeChecking = false;
+  bool _gitcodeChecking = false;
 
   bool get isGithubDirty {
     final String currentText = _githubPatController.text.trim();
@@ -2204,6 +2209,13 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
     return currentText != savedText;
   }
 
+  bool get isGitcodeDirty {
+    final String currentText = _gitcodeTokenController.text.trim();
+    final SettingsProvider sp = context.read<SettingsProvider>();
+    final String savedText = sp.getSettingString(GitCode.tokenKey) ?? '';
+    return currentText != savedText;
+  }
+
   bool get isCodebergDirty {
     final String currentText = _codebergTokenController.text.trim();
     final SettingsProvider sp = context.read<SettingsProvider>();
@@ -2217,10 +2229,12 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
     _storedGitlabPat = sp.getSettingString('gitlab-creds') ?? '';
     _storedCodebergToken = sp.getSettingString(Codeberg.tokenKey) ?? '';
     _storedGiteeToken = sp.getSettingString(Gitee.tokenKey) ?? '';
+    _storedGitcodeToken = sp.getSettingString(GitCode.tokenKey) ?? '';
     _githubPatController.text = _storedGithubPat;
     _gitlabPatController.text = _storedGitlabPat;
     _codebergTokenController.text = _storedCodebergToken;
     _giteeTokenController.text = _storedGiteeToken;
+    _gitcodeTokenController.text = _storedGitcodeToken;
     setState(() {});
   }
 
@@ -2233,6 +2247,7 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
     _storedGitlabPat = sp.getSettingString('gitlab-creds') ?? '';
     _storedCodebergToken = sp.getSettingString(Codeberg.tokenKey) ?? '';
     _storedGiteeToken = sp.getSettingString(Gitee.tokenKey) ?? '';
+    _storedGitcodeToken = sp.getSettingString(GitCode.tokenKey) ?? '';
     _githubPatController = TextEditingController(text: _storedGithubPat);
     _hubProxyController = TextEditingController(text: _storedHubProxy);
     _gitlabPatController = TextEditingController(text: _storedGitlabPat);
@@ -2240,6 +2255,7 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
       text: _storedCodebergToken,
     );
     _giteeTokenController = TextEditingController(text: _storedGiteeToken);
+    _gitcodeTokenController = TextEditingController(text: _storedGitcodeToken);
   }
 
   // Home keeps every tab mounted, so this section - and the controllers seeded
@@ -2295,6 +2311,14 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
         _giteeTokenController.text = storedGiteeToken;
       }
     }
+    final String storedGitcodeToken =
+        sp.getSettingString(GitCode.tokenKey) ?? '';
+    if (storedGitcodeToken != _storedGitcodeToken) {
+      _storedGitcodeToken = storedGitcodeToken;
+      if (_gitcodeTokenController.text != storedGitcodeToken) {
+        _gitcodeTokenController.text = storedGitcodeToken;
+      }
+    }
   }
 
   @override
@@ -2304,6 +2328,7 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
     _gitlabPatController.dispose();
     _codebergTokenController.dispose();
     _giteeTokenController.dispose();
+    _gitcodeTokenController.dispose();
     super.dispose();
   }
 
@@ -2968,6 +2993,154 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
                                                       type: ToastType.success,
                                                     ),
                                                   );
+                                            } else {
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                    buildAppSnackBar(
+                                                      context,
+                                                      error,
+                                                      type: ToastType.error,
+                                                    ),
+                                                  );
+                                            }
+                                          }
+                                        : null,
+                                  )),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+        // GitCode: this token only ever goes to gitcode.com, and saving it validates
+        // it first (see GitCode.validateToken), so a wrong token never lands in
+        // prefs. Same shape as the rows above.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(
+            kM3eSettingsCardHorizontalInset,
+            12,
+            kM3eSettingsCardTrailingInset,
+            12,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _gitcodeTokenController,
+                  obscureText: true,
+                  decoration:
+                      appPageOutlinedInputDecoration(
+                        context,
+                        labelText: tr('gitcodeTokenLabel'),
+                        isDense: true,
+                      ).copyWith(
+                        suffixIcon: IconButton(
+                          icon: const Icon(Icons.open_in_new_rounded),
+                          onPressed: () =>
+                              _openExternalUrl(GitCode.tokenHelpUrl),
+                          tooltip: tr('about'),
+                        ),
+                      ),
+                  onChanged: (val) {
+                    setState(() {});
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              Builder(
+                builder: (context) {
+                  final String enteredText = _gitcodeTokenController.text
+                      .trim();
+                  final String savedText =
+                      sp.getSettingString(GitCode.tokenKey) ?? '';
+                  final bool isDirty = enteredText != savedText;
+                  final bool isValidated = GitCode.hasValidatedToken(
+                    enteredText,
+                    sp,
+                  );
+                  final bool buttonIsEnabled =
+                      isDirty || (enteredText.isNotEmpty && !isValidated);
+
+                  return SizedBox(
+                    width: 48,
+                    height: 56,
+                    child: Center(
+                      child: _gitcodeChecking
+                          ? SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: ExpressiveLoadingIndicator(
+                                color: cs.primary,
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 20,
+                                  height: 20,
+                                ),
+                              ),
+                            )
+                          // Shield only when validated AND saved, like the rows
+                          // above: a fingerprint alone can belong to old text.
+                          : (isValidated && !isDirty
+                                ? Tooltip(
+                                    message: tr('gitcodeTokenValidated'),
+                                    child: Icon(
+                                      Icons.verified_user,
+                                      color: cs.primary,
+                                    ),
+                                  )
+                                : IconButton.filledTonal(
+                                    icon: const Icon(Icons.save_rounded),
+                                    onPressed: buttonIsEnabled
+                                        ? () async {
+                                            FocusManager.instance.primaryFocus
+                                                ?.unfocus();
+                                            if (enteredText.isEmpty) {
+                                              _storedGitcodeToken = '';
+                                              sp.setSettingString(
+                                                GitCode.tokenKey,
+                                                '',
+                                              );
+                                              GitCode.clearTokenValidation(sp);
+                                              ScaffoldMessenger.of(context)
+                                                  .showSnackBar(
+                                                    buildAppSnackBar(
+                                                      context,
+                                                      tr('dismiss'),
+                                                    ),
+                                                  );
+                                              setState(() {});
+                                              return;
+                                            }
+                                            setState(() {
+                                              _gitcodeChecking = true;
+                                            });
+                                            final String? error =
+                                                await GitCode.validateToken(
+                                                  enteredText,
+                                                );
+                                            if (!context.mounted) return;
+                                            setState(() {
+                                              _gitcodeChecking = false;
+                                            });
+                                            if (error == null) {
+                                              _storedGitcodeToken = enteredText;
+                                              sp.setSettingString(
+                                                GitCode.tokenKey,
+                                                enteredText,
+                                              );
+                                              GitCode.storeTokenValidation(
+                                                enteredText,
+                                                sp,
+                                              );
+                                              ScaffoldMessenger.of(
+                                                context,
+                                              ).showSnackBar(
+                                                buildAppSnackBar(
+                                                  context,
+                                                  tr('gitcodeTokenValidated'),
+                                                  type: ToastType.success,
+                                                ),
+                                              );
                                             } else {
                                               ScaffoldMessenger.of(context)
                                                   .showSnackBar(

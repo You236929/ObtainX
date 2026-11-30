@@ -10,6 +10,7 @@ import 'package:obtainium/core/logging/app_logger.dart';
 import 'package:obtainium/custom_errors.dart';
 
 import 'package:obtainium/app_sources/gitee.dart';
+import 'package:obtainium/app_sources/gitcode.dart';
 import 'package:obtainium/app_sources/github.dart';
 import 'package:obtainium/app_sources/gitlab.dart';
 import 'package:obtainium/folders/app_folder.dart';
@@ -36,6 +37,7 @@ bool isSecretSettingKey(String key) {
       key == GitLab.validatedPATFingerprintKey ||
       key == Codeberg.validatedTokenFingerprintKey ||
       key == Gitee.validatedTokenFingerprintKey ||
+      key == GitCode.validatedTokenFingerprintKey ||
       key == virusTotalApiKeyKey ||
       key == virusTotalValidatedApiKeyFingerprintKey;
 }
@@ -904,6 +906,7 @@ const Set<String> obtainXOnlySettingKeys = {
   'githubValidatedPATFingerprint',
   'codeberg-validated-token-fingerprint',
   Gitee.validatedTokenFingerprintKey,
+  GitCode.validatedTokenFingerprintKey,
   'openAppInfoInAppManager',
   'folderCriteriaMigrationVersion',
   'collapsedGroups',
