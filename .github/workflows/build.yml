@@ -26,6 +26,7 @@ jobs:
     outputs:
       version: ${{ steps.extract_version.outputs.version }}
       build_name: ${{ steps.extract_version.outputs.build_name }}
+      code: ${{ steps.extract_version.outputs.code }}
     steps:
       - uses: actions/checkout@v7
       - name: Extract Version
@@ -35,6 +36,10 @@ jobs:
           set -euo pipefail
           VERSION=$(grep -oP "^version: [^\+]+" pubspec.yaml | tail -c +10)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          # The pubspec build number, the base android/app/build.gradle.kts turns
+          # into base * 10 + ABI suffix.
+          CODE=$(sed -nE 's/^version:[[:space:]]*[^+]+\+([0-9]+).*/\1/p' pubspec.yaml | head -1)
+          echo "code=${CODE:-0}" >> "$GITHUB_OUTPUT"
           # Same name the build gets: previews carry the run number, main/tags
           # do not. Artifact names reuse it so a symbol bundle can be matched to
           # the exact build it came from.
@@ -66,14 +71,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `suffix` mirrors the abiCodes map in android/app/build.gradle.kts.
           - abi: armeabi-v7a
             platform: android-arm
+            suffix: 2
             saves_cache: false
           - abi: arm64-v8a
             platform: android-arm64
+            suffix: 3
             saves_cache: true
           - abi: x86_64
             platform: android-x64
+            suffix: 1
             saves_cache: false
     steps:
       - uses: actions/checkout@v7
@@ -156,6 +165,8 @@ jobs:
       - name: Build the ${{ matrix.abi }} APK
         env:
           BUILD_NAME: ${{ needs.meta.outputs.build_name }}
+          BASE_CODE: ${{ needs.meta.outputs.code }}
+          SUFFIX: ${{ matrix.suffix }}
         shell: bash
         run: |
           set -euo pipefail
@@ -166,17 +177,26 @@ jobs:
           # them would break tracked apps, backups and cross-flavor installs.
           # Symbols are uploaded below for line-number symbolication with
           # `flutter symbolize`.
+          # A single --target-platform build has no ABI filter, so Gradle's
+          # base * 10 + suffix override never runs and every APK would ship the
+          # plain pubspec code. Pass the per-ABI code as the build number
+          # instead: the updater orders and distinguishes the APKs by it, and
+          # F-Droid reproduces the same bases with %c*10+N.
+          NUMBER=$(( BASE_CODE * 10 + SUFFIX ))
           flutter build apk --release \
             --target-platform "${{ matrix.platform }}" \
             --split-debug-info=./debug_symbols/split-per-abi \
             --flavor normal \
-            --build-name="$BUILD_NAME"
+            --build-name="$BUILD_NAME" \
+            --build-number="$NUMBER"
 
       - name: Rename and check the APK
         id: package
         env:
           ABI: ${{ matrix.abi }}
           VERSION: ${{ needs.meta.outputs.version }}
+          BASE_CODE: ${{ needs.meta.outputs.code }}
+          SUFFIX: ${{ matrix.suffix }}
         shell: bash
         run: |
           set -euo pipefail
@@ -194,14 +214,16 @@ jobs:
           ls -l "$OUT"
           echo "out=$OUT" >> "$GITHUB_OUTPUT"
 
-          # The per-ABI code is what the updater compares, so report it rather
-          # than fail if Flutter changes its own offset policy again.
+          # The per-ABI code is what the updater compares, so a wrong one must
+          # fail here rather than ship.
+          EXPECTED=$(( BASE_CODE * 10 + SUFFIX ))
           TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"
           CODE="$("${TOOLS}aapt2" dump badging "$OUT" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | head -1)"
-          echo "versionCode for ${ABI}: ${CODE}"
-          if [ -n "${CODE:-}" ] && [ "$CODE" -lt 10 ]; then
-            echo "::warning::unexpected versionCode ${CODE} for ${ABI}"
-          fi
+          echo "versionCode for ${ABI}: ${CODE} (expected ${EXPECTED})"
+          [ "$CODE" = "$EXPECTED" ] || {
+            echo "::error::versionCode ${CODE} for ${ABI}, expected ${EXPECTED}"
+            exit 1
+          }
 
       - name: Generate GitHub Artifact Attestations
         uses: actions/attest@v4
