@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 jobs:
-  # Version and build name are needed by every build job, so they are resolved
-  # once here instead of four times.
+  # Version, build number and build name are needed by every build job, so they
+  # are resolved once here instead of four times.
   meta:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -49,20 +49,29 @@ jobs:
           fi
           echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
 
-  # The normal flavor, one ABI per job. `--split-per-abi` compiles the Dart AOT
-  # once per ABI in a single job; `--target-platform` builds a single one here,
-  # so the three ABIs run in parallel and each job pays for one AOT pass instead
-  # of three. The per-ABI versionCode comes from android/app/build.gradle.kts
-  # (base * 10 + ABI suffix), not from Flutter's split offsets, so the APKs
-  # still install side by side and stay ordered for the in-app updater.
+  # One matrix entry per artifact, so the four builds are the same job:
   #
-  # Caches: every job restores the Gradle cache, only arm64-v8a writes it, so
-  # parallel jobs never race on the same key.
-  normal:
+  # - normal, one ABI per entry. `--split-per-abi` compiles the Dart AOT once
+  #   per ABI in a single job; `--target-platform` builds a single one here, so
+  #   the three ABIs run in parallel and each entry pays for one AOT pass
+  #   instead of three. A single-ABI build has no ABI filter, so Gradle's
+  #   base * 10 + suffix override never runs; the code is passed as
+  #   --build-number instead and verified against the APK, since the in-app
+  #   updater distinguishes and orders the split APKs by it (F-Droid reproduces
+  #   the same bases with its %c*10+N VercodeOperation).
+  # - fdroid, one entry that keeps the old commands exactly: it must stay
+  #   byte-for-byte reproducible under the fdroiddata recipe, so no per-ABI
+  #   split and no Gradle init script, and it still runs alongside the normal
+  #   entries rather than after them.
+  #
+  # Caches: `setup-java` restores the Gradle cache everywhere and only
+  # arm64-v8a writes it (`cache-read-only` everywhere else), so parallel entries
+  # never race on one key. pub cache: restored everywhere, saved once.
+  build:
     needs: meta
-    name: normal ${{ matrix.abi }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -72,17 +81,34 @@ jobs:
       matrix:
         include:
           # `suffix` mirrors the abiCodes map in android/app/build.gradle.kts.
-          - abi: armeabi-v7a
+          - name: normal armeabi-v7a
+            flavor: normal
+            abi: armeabi-v7a
+            artifact: armeabi-v7a
             platform: android-arm
             suffix: 2
+            apk: ObtainX-v*-armeabi-v7a.apk
             saves_cache: false
-          - abi: arm64-v8a
+          - name: normal arm64-v8a
+            flavor: normal
+            abi: arm64-v8a
+            artifact: arm64-v8a
             platform: android-arm64
             suffix: 3
+            apk: ObtainX-v*-arm64-v8a.apk
             saves_cache: true
-          - abi: x86_64
+          - name: normal x86_64
+            flavor: normal
+            abi: x86_64
+            artifact: x86_64
             platform: android-x64
             suffix: 1
+            apk: ObtainX-v*-x86_64.apk
+            saves_cache: false
+          - name: fdroid
+            flavor: fdroid
+            artifact: fdroid
+            apk: ObtainX-v*-fdroid-*.apk
             saves_cache: false
     steps:
       - uses: actions/checkout@v7
@@ -92,8 +118,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
           # setup-java restores and saves ~/.gradle/caches itself, with a key
-          # derived from the build files, and `cache-read-only` stops every job
-          # but arm64-v8a from writing.
+          # derived from the build files.
           cache: gradle
           cache-read-only: ${{ !matrix.saves_cache }}
 
@@ -118,26 +143,31 @@ jobs:
       - name: Get Dependencies
         run: flutter pub get
 
-      - name: Set up signing
+      # Both flavors sign with the same key; the normal flavor lets Gradle do it
+      # (key.properties), the fdroid flavor signs after the build so the padding
+      # survives (see below), so the keystore is unpacked for both.
+      - name: Unpack the keystore
+        run: echo "$KEYSTORE_B64" | base64 -d > android/app/bikram_signer.p12
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+
+      # Normal flavor only: Gradle signs from key.properties, and the init script
+      # disables lint / test / validateSigning, which do not change the APK and
+      # only burn runner minutes. Parallel Gradle is safe for a single module.
+      - name: Configure Gradle for the normal flavor
+        if: matrix.flavor == 'normal'
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          K_ALIAS: ${{ secrets.KEY_ALIAS }}
+        shell: bash
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > android/app/bikram_signer.p12
+          set -euo pipefail
           cat > android/key.properties <<PROPS
           storePassword=$KS_PASS
           keyPassword=$KS_PASS
           keyAlias=$K_ALIAS
           storeFile=bikram_signer.p12
           PROPS
-        env:
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          K_ALIAS: ${{ secrets.KEY_ALIAS }}
-
-      # lint / test / validateSigning do not change the APK, they only burn
-      # runner minutes. Parallel Gradle is safe for a single-module build.
-      - name: Let Gradle skip the checks that do not affect the APK
-        shell: bash
-        run: |
-          set -euo pipefail
           GH="${GRADLE_USER_HOME:-$HOME/.gradle}"
           mkdir -p "$GH/init.d"
           cat > "$GH/init.d/skip-checks.gradle" <<'GRADLE'
@@ -162,7 +192,8 @@ jobs:
           done
           tail -5 "$props"
 
-      - name: Build the ${{ matrix.abi }} APK
+      - name: Build the normal ${{ matrix.abi }} APK
+        if: matrix.flavor == 'normal'
         env:
           BUILD_NAME: ${{ needs.meta.outputs.build_name }}
           BASE_CODE: ${{ needs.meta.outputs.code }}
@@ -177,11 +208,6 @@ jobs:
           # them would break tracked apps, backups and cross-flavor installs.
           # Symbols are uploaded below for line-number symbolication with
           # `flutter symbolize`.
-          # A single --target-platform build has no ABI filter, so Gradle's
-          # base * 10 + suffix override never runs and every APK would ship the
-          # plain pubspec code. Pass the per-ABI code as the build number
-          # instead: the updater orders and distinguishes the APKs by it, and
-          # F-Droid reproduces the same bases with %c*10+N.
           NUMBER=$(( BASE_CODE * 10 + SUFFIX ))
           flutter build apk --release \
             --target-platform "${{ matrix.platform }}" \
@@ -190,8 +216,46 @@ jobs:
             --build-name="$BUILD_NAME" \
             --build-number="$NUMBER"
 
-      - name: Rename and check the APK
-        id: package
+      # F-Droid flavor: must be reproducible and apksigcopier-compatible.
+      # build-tools >= 35 apksigner forcibly rewrites alignment padding, which breaks
+      # F-Droid's apksigcopier because the signature cannot be transplanted onto
+      # F-Droid's rebuild. Per the apksigcopier README, the fix is to build unsigned,
+      # apply the same apksigner-style padding F-Droid applies with reproducible-apk-tools
+      # zipalign.py --pad-like-apksigner pinned to the fdroiddata recipe version, then sign
+      # with --alignment-preserved so apksigner keeps that exact padding. The Gradle build-id
+      # strip already makes the .so byte-identical to F-Droid's build.
+      #
+      # zipalign.py is a vendored, reviewed copy of reproducible-apk-tools' zipalign.py,
+      # pinned to commit 719c3471, the exact version F-Droid's recipe uses. It is committed
+      # and auditable in this repo, not downloaded at build time.
+      # No key.properties here: the build stays unsigned for the transplant.
+      - name: Build the fdroid APKs
+        if: matrix.flavor == 'fdroid'
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          K_ALIAS: ${{ secrets.KEY_ALIAS }}
+          BUILD_NAME: ${{ needs.meta.outputs.build_name }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_DIR=build/app/outputs/flutter-apk
+          flutter build apk --split-per-abi --flavor fdroid -t lib/main_fdroid.dart --build-name="$BUILD_NAME"
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          echo "Using apksigner: $APKSIGNER"
+          for f in "$APK_DIR"/app-*-fdroid-release.apk; do
+            arch=$(basename "$f" | sed -E 's/^app-(.+)-fdroid-release\.apk$/\1/')
+            python3 zipalign.py --page-size 16 --pad-like-apksigner --replace "$f" "$f.aln"
+            mv -f "$f.aln" "$f"
+            "$APKSIGNER" sign --alignment-preserved \
+              --ks android/app/bikram_signer.p12 --ks-pass "pass:$KS_PASS" \
+              --ks-key-alias "$K_ALIAS" --key-pass "pass:$KS_PASS" "$f"
+            mv "$f" "$APK_DIR/ObtainX-v${VERSION}-fdroid-${arch}.apk"
+          done
+          ls -l "$APK_DIR"
+
+      - name: Rename and check the normal APK
+        if: matrix.flavor == 'normal'
         env:
           ABI: ${{ matrix.abi }}
           VERSION: ${{ needs.meta.outputs.version }}
@@ -210,9 +274,7 @@ jobs:
             F=$(ls "$APK_DIR"/app-*-normal-release.apk | head -1)
             mv -f "$F" "$OUT"
           fi
-          rm -f "$APK_DIR"/*.sha1 "$APK_DIR"/*.idsig android/key.properties android/app/bikram_signer.p12
           ls -l "$OUT"
-          echo "out=$OUT" >> "$GITHUB_OUTPUT"
 
           # The per-ABI code is what the updater compares, so a wrong one must
           # fail here rather than ship.
@@ -225,17 +287,20 @@ jobs:
             exit 1
           }
 
+      - name: Remove the signing material
+        run: rm -f build/app/outputs/flutter-apk/*.sha1 build/app/outputs/flutter-apk/*.idsig android/key.properties android/app/bikram_signer.p12
+
       - name: Generate GitHub Artifact Attestations
         uses: actions/attest@v4
         with:
-          subject-path: '${{ steps.package.outputs.out }}'
+          subject-path: 'build/app/outputs/flutter-apk/${{ matrix.apk }}'
 
-      - name: Upload APK
+      - name: Upload APKs
         uses: actions/upload-artifact@v7
         with:
-          name: obtainx-apks-${{ needs.meta.outputs.version }}-${{ matrix.abi }}
+          name: obtainx-apks-${{ needs.meta.outputs.version }}-${{ matrix.artifact }}
           path: |
-            ${{ steps.package.outputs.out }}
+            build/app/outputs/flutter-apk/${{ matrix.apk }}
             build/app/outputs/flutter-apk/ObtainX-*-attestation.json
           if-no-files-found: error
 
@@ -243,6 +308,7 @@ jobs:
       # de-mangle class or member names. They expire after retention-days, so
       # an older crash can still be read, but not mapped to source lines.
       - name: Upload debug symbols
+        if: matrix.flavor == 'normal'
         uses: actions/upload-artifact@v7
         with:
           name: obtainx-debug-symbols-${{ needs.meta.outputs.build_name }}-${{ matrix.abi }}
@@ -251,124 +317,21 @@ jobs:
           if-no-files-found: error
 
       - name: Save pub cache
-        if: ${{ matrix.saves_cache }}
+        if: matrix.saves_cache
         uses: actions/cache/save@v6
         with:
           path: ${{ env.PUB_CACHE }}
           key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
 
-  # The F-Droid flavor deliberately keeps the old single-job shape: it must stay
-  # byte-for-byte reproducible under the fdroiddata recipe, so no per-ABI split
-  # and no Gradle init script here. It still runs alongside the normal jobs
-  # instead of after them.
-  #
-  # F-Droid flavor: must be reproducible and apksigcopier-compatible.
-  # build-tools >= 35 apksigner forcibly rewrites alignment padding, which breaks
-  # F-Droid's apksigcopier because the signature cannot be transplanted onto
-  # F-Droid's rebuild. Per the apksigcopier README, the fix is to build unsigned,
-  # apply the same apksigner-style padding F-Droid applies with reproducible-apk-tools
-  # zipalign.py --pad-like-apksigner pinned to the fdroiddata recipe version, then sign
-  # with --alignment-preserved so apksigner keeps that exact padding. The Gradle build-id
-  # strip already makes the .so byte-identical to F-Droid's build.
-  #
-  # zipalign.py is a vendored, reviewed copy of reproducible-apk-tools' zipalign.py,
-  # pinned to commit 719c3471, the exact version F-Droid's recipe uses. It is committed
-  # and auditable in this repo, not downloaded at build time.
-  fdroid:
-    needs: meta
-    name: fdroid
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-          # Read-only: the arm64-v8a normal job is the single Gradle-cache
-          # writer, so no two jobs race on the same key.
-          cache: gradle
-          cache-read-only: true
-
-      - uses: subosito/flutter-action@v2
-        with:
-          # Pinned for F-Droid reproducibility: F-Droid rebuilds the fdroid-flavor
-          # APK and diffs it byte-for-byte against the signed release asset, so the
-          # toolchain must be fixed (a floating `channel: stable` would break it).
-          # The fdroiddata recipe (metadata/dev.bikram.obtainx.yml) reads this
-          # line with sed and checks out the same Flutter version, so this is
-          # the only place to bump. Keep the `flutter-version: X.Y.Z` form.
-          flutter-version: 3.50.1
-          cache: true
-
-      - name: Restore pub cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.PUB_CACHE }}
-          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
-          restore-keys: pub-${{ runner.os }}-
-
-      - name: Get Dependencies
-        run: flutter pub get
-
-      - name: Build the fdroid APKs
-        env:
-          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          K_ALIAS: ${{ secrets.KEY_ALIAS }}
-          BUILD_NAME: ${{ needs.meta.outputs.build_name }}
-          VERSION: ${{ needs.meta.outputs.version }}
-        shell: bash
-        run: |
-          set -e
-          # The keystore is only needed at signing time, so no key.properties:
-          # the build stays unsigned for the padding/signature transplant.
-          echo "$KS_B64" | base64 -d > android/app/bikram_signer.p12
-          APK_DIR=build/app/outputs/flutter-apk
-          flutter build apk --split-per-abi --flavor fdroid -t lib/main_fdroid.dart --build-name="$BUILD_NAME"
-          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
-          echo "Using apksigner: $APKSIGNER"
-          for f in "$APK_DIR"/app-*-fdroid-release.apk; do
-            arch=$(basename "$f" | sed -E 's/^app-(.+)-fdroid-release\.apk$/\1/')
-            python3 zipalign.py --page-size 16 --pad-like-apksigner --replace "$f" "$f.aln"
-            mv -f "$f.aln" "$f"
-            "$APKSIGNER" sign --alignment-preserved \
-              --ks android/app/bikram_signer.p12 --ks-pass "pass:$KS_PASS" \
-              --ks-key-alias "$K_ALIAS" --key-pass "pass:$KS_PASS" "$f"
-            mv "$f" "$APK_DIR/ObtainX-v${VERSION}-fdroid-${arch}.apk"
-          done
-          rm -f "$APK_DIR"/*.sha1 "$APK_DIR"/*.idsig android/app/bikram_signer.p12
-          ls -l "$APK_DIR"
-
-      - name: Generate GitHub Artifact Attestations
-        uses: actions/attest@v4
-        with:
-          subject-path: 'build/app/outputs/flutter-apk/ObtainX-*-fdroid-*.apk'
-
-      - name: Upload fdroid APKs
-        uses: actions/upload-artifact@v7
-        with:
-          name: obtainx-apks-${{ needs.meta.outputs.version }}-fdroid
-          path: |
-            build/app/outputs/flutter-apk/ObtainX-*-fdroid-*.apk
-            build/app/outputs/flutter-apk/ObtainX-*-attestation.json
-          if-no-files-found: error
-
-  # Publishing needs every APK, so it runs once after both build jobs finish.
+  # Publishing needs every APK, so it runs once after all build entries finish.
   publish:
     needs:
       - meta
-      - normal
-      - fdroid
+      - build
     name: publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: ${{ !cancelled() && needs.normal.result == 'success' && needs.fdroid.result == 'success' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     permissions:
       contents: write
     steps:
