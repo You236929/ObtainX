@@ -2194,9 +2194,9 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
   Widget build(BuildContext context) {
     final SettingsProvider sp = context.watch<SettingsProvider>();
     final ColorScheme cs = Theme.of(context).colorScheme;
-    final List<String> configuredTokenLabels = loadSavedAccessTokens(
-      sp,
-    ).map((SavedAccessTokenEntry entry) => entry.label).toList();
+    final List<String> configuredTokenLabels = loadSavedAccessTokens(sp)
+        .map((SavedAccessTokenEntry entry) => entry.label)
+        .toList();
 
     return M3eExpressiveSettingsCard(
       colorScheme: cs,
@@ -2277,6 +2277,49 @@ class _SourceSpecificSectionState extends State<_SourceSpecificSection> {
           onChanged: (val) {
             sp.setSettingBool('checkRepoRename', val);
           },
+        ),
+        // Two source-level kill switches: the APKMirror adapter (which is
+        // rate-limited and Cloudflare-challenged, #339) and the Play Store
+        // availability probe the app page runs for every package.
+        ListTile(
+          title: Text(tr('enableApkMirrorSource')),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              HelpHintIcon(
+                message: tr('enableApkMirrorSourceHelp'),
+                size: 20,
+                padding: EdgeInsets.zero,
+              ),
+              AppSwitch(
+                semanticLabel: tr('enableApkMirrorSource'),
+                value: sp.enableApkMirrorSource,
+                onChanged: (bool value) => sp.enableApkMirrorSource = value,
+              ),
+            ],
+          ),
+          onTap: () => sp.enableApkMirrorSource = !sp.enableApkMirrorSource,
+        ),
+        ListTile(
+          title: Text(tr('checkPlayStoreAvailability')),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              HelpHintIcon(
+                message: tr('checkPlayStoreAvailabilityHelp'),
+                size: 20,
+                padding: EdgeInsets.zero,
+              ),
+              AppSwitch(
+                semanticLabel: tr('checkPlayStoreAvailability'),
+                value: sp.checkPlayStoreAvailability,
+                onChanged: (bool value) =>
+                    sp.checkPlayStoreAvailability = value,
+              ),
+            ],
+          ),
+          onTap: () =>
+              sp.checkPlayStoreAvailability = !sp.checkPlayStoreAvailability,
         ),
       ],
     );

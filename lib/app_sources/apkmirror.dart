@@ -737,6 +737,17 @@ class APKMirror extends AppSource {
     String standardUrl,
     Map<String, dynamic> additionalSettings,
   ) async {
+    // The source was switched off (Settings → Source-specific). Refuse before
+    // any request: the point of the switch is to stop hitting the site, and a
+    // silent empty result would look like "no releases" instead of "off".
+    final SettingsProvider settings = SettingsProvider();
+    await settings.initializeSettings();
+    if (!settings.enableApkMirrorSource) {
+      throw ObtainiumError(
+        tr('apkMirrorSourceDisabledError'),
+        code: 'APKMIRROR_DISABLED',
+      );
+    }
     try {
       return await _getLatestAPKDetails(standardUrl, additionalSettings);
     } catch (e) {

@@ -1033,5 +1033,10 @@
     "treatNewAssetSameVersionAsUpdate": "將版本號相同的新發佈資源視為更新",
     "version_rebuilt_asset_detail": "此版本有較新的發佈資源可用",
     "githubUserNotFound": "找不到 GitHub 使用者「{}」",
-    "githubStarListsPatHint": "在設定中新增 GitHub PAT，即可依星標清單篩選：\n• 任意使用者：載入其公開的星標清單。\n• 輸入您的使用者名稱：還會包含私人清單（若權杖權限允許）。"
+    "githubStarListsPatHint": "在設定中新增 GitHub PAT，即可依星標清單篩選：\n• 任意使用者：載入其公開的星標清單。\n• 輸入您的使用者名稱：還會包含私人清單（若權杖權限允許）。",
+    "enableApkMirrorSource": "APKMirror 來源",
+    "enableApkMirrorSourceHelp": "關閉後，新增、搜尋或切換來源時不再提供 APKMirror，它的商店查詢與批次掃描會被略過，已從它追蹤的應用在檢查更新時會直接報錯說明；重新開啟即可恢復。",
+    "checkPlayStoreAvailability": "檢查 Play Store 上架狀態",
+    "checkPlayStoreAvailabilityHelp": "應用頁會向 play.google.com 送一次 HEAD 要求，判斷該套件在那裡是否有上架頁面。關閉後不再送出該要求，並隱藏 Play Store 圖示；不影響其他商店的查詢。",
+    "apkMirrorSourceDisabledError": "已在設定中關閉 APKMirror 來源"
 }

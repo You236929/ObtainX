@@ -405,6 +405,19 @@ Future<void> loadIconsAndScanStoresFor(
   }
 }
 
+/// One settings instance for the store-availability switch reads. A fresh
+/// [SettingsProvider] would run its one-time initialisation on every app page
+/// open; the switch values are read from (shared) prefs on each access, so a
+/// cached instance still sees a flip immediately.
+SettingsProvider? _sourceSwitchSettings;
+
+Future<SettingsProvider> _sourceSwitchSettingsProvider() async {
+  final SettingsProvider provider = _sourceSwitchSettings ??=
+      SettingsProvider();
+  await provider.initializeSettings();
+  return provider;
+}
+
 /// Never throws. Callers run it in the background, so a failure is logged, and
 /// whatever settled before it is still returned.
 Future<Map<String, String>?> checkAndCacheStoresForListing(
@@ -457,9 +470,15 @@ Future<Map<String, String>?> checkAndCacheStoresForListing(
   }
   final apkMirrorIconUrls = <String, String>{};
 
+  // Source-level kill switches (Settings → Source-specific): skip the work
+  // entirely rather than asking a source the user turned off, and leave the
+  // cached answers alone so nothing is overwritten with a "not found".
+  final SettingsProvider sourceSwitches = await _sourceSwitchSettingsProvider();
+
   final lookups = <String, Future<Map<String, String?>>>{};
 
-  if (!_trackedUrlIsFromHost(trackedUrl, 'apkmirror.com') &&
+  if (sourceSwitches.enableApkMirrorSource &&
+      !_trackedUrlIsFromHost(trackedUrl, 'apkmirror.com') &&
       ((storeData['APKMirror'] ?? '').isEmpty || shouldResolveMissingIcon)) {
     lookups['APKMirror'] = BulkImportService.checkApkMirror([
       appId,
@@ -476,7 +495,8 @@ Future<Map<String, String>?> checkAndCacheStoresForListing(
     // keeps one of those from costing the other stores their answers.
     lookups['APKPure'] = BulkImportService.checkApkPure([appId]);
   }
-  if (!_trackedUrlIsFromHost(trackedUrl, 'play.google.com') &&
+  if (sourceSwitches.checkPlayStoreAvailability &&
+      !_trackedUrlIsFromHost(trackedUrl, 'play.google.com') &&
       (storeData['PlayStore'] ?? '').isEmpty) {
     lookups['PlayStore'] = _checkPlayStoreAvailability(appId)
         .then((url) => <String, String?>{appId: url});
@@ -5355,16 +5375,23 @@ class _AppPageState extends State<AppPage> with WidgetsBindingObserver {
               final trackedUrl = alternateStoresTrackedUrl;
               final alternateSourceIcons = <Widget>[];
               if (pid != null && pid.isNotEmpty) {
+                // A source switched off in Settings → Source-specific also
+                // drops its chip: the cached URL is no longer refreshed, so
+                // showing it would advertise a store the user opted out of.
+                final SettingsProvider sourceSwitches = context
+                    .read<SettingsProvider>();
                 // Every store shows only once confirmed (see _resolveStoreUrl);
                 // _maybeCheckAndCacheAllStores fills the cache.
-                final playStoreUrl = _resolveStoreUrl(
-                  storeData: storeData,
-                  storeName: 'PlayStore',
-                  alreadyTracked: _trackedUrlIsFromHost(
-                    trackedUrl,
-                    'play.google.com',
-                  ),
-                );
+                final playStoreUrl = sourceSwitches.checkPlayStoreAvailability
+                    ? _resolveStoreUrl(
+                        storeData: storeData,
+                        storeName: 'PlayStore',
+                        alreadyTracked: _trackedUrlIsFromHost(
+                          trackedUrl,
+                          'play.google.com',
+                        ),
+                      )
+                    : null;
                 final fdroidUrl = _resolveStoreUrl(
                   storeData: storeData,
                   storeName: 'F-Droid',
@@ -5380,15 +5407,18 @@ class _AppPageState extends State<AppPage> with WidgetsBindingObserver {
                   alreadyTracked: _trackedUrlIsFromHost(trackedUrl, 'apkpure.'),
                   siblingListingUrl: siblingListingUrlsByStore['APKPure'],
                 );
-                final apkmirrorUrl = _resolveStoreUrl(
-                  storeData: storeData,
-                  storeName: 'APKMirror',
-                  alreadyTracked: _trackedUrlIsFromHost(
-                    trackedUrl,
-                    'apkmirror.com',
-                  ),
-                  siblingListingUrl: siblingListingUrlsByStore['APKMirror'],
-                );
+                final apkmirrorUrl = sourceSwitches.enableApkMirrorSource
+                    ? _resolveStoreUrl(
+                        storeData: storeData,
+                        storeName: 'APKMirror',
+                        alreadyTracked: _trackedUrlIsFromHost(
+                          trackedUrl,
+                          'apkmirror.com',
+                        ),
+                        siblingListingUrl:
+                            siblingListingUrlsByStore['APKMirror'],
+                      )
+                    : null;
                 final githubUrl = _resolveStoreUrl(
                   storeData: storeData,
                   storeName: 'GitHub',

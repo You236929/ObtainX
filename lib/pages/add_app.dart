@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:expressive_loading_indicator/expressive_loading_indicator.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:obtainium/app_sources/apkmirror.dart';
 import 'package:obtainium/app_sources/codeberg.dart';
 import 'package:obtainium/app_sources/github.dart';
 import 'package:obtainium/layout_breakpoints.dart';
@@ -209,6 +210,13 @@ class _PackageIdDetectionResult {
     : isTrackOnly = false,
       downloadedArtifact = null,
       preferredApkIndex = null;
+}
+
+/// Sources the user switched off in Settings → Source-specific are not offered
+/// for adding, searching or overriding. Their tracked apps keep loading, and
+/// an app already on that source can still be edited.
+bool _sourceDisabledByUser(AppSource source, SettingsProvider settings) {
+  return source is APKMirror && !settings.enableApkMirrorSource;
 }
 
 class AddAppPage extends StatefulWidget {
@@ -579,7 +587,15 @@ class AddAppPageState extends State<AddAppPage> {
   List<_SearchProfileOption> _searchProfileOptions() {
     final List<AppSource> searchableSources =
         sourceProvider.sourceTemplates
-            .where((AppSource source) => source.canSearch && !source.retired)
+            .where(
+              (AppSource source) =>
+                  source.canSearch &&
+                  !source.retired &&
+                  !_sourceDisabledByUser(
+                    source,
+                    context.read<SettingsProvider>(),
+                  ),
+            )
             .toList()
           ..sort((AppSource a, AppSource b) {
             if (a.regionalStore != b.regionalStore) {
@@ -821,7 +837,15 @@ class AddAppPageState extends State<AddAppPage> {
           additionalWidgets: [
             ...sourceProvider.sourceTemplates
                 // A retired source only keeps its apps loading (D19).
-                .where((source) => source.name != 'RockMods' && !source.retired)
+                .where(
+                  (source) =>
+                      source.name != 'RockMods' &&
+                      !source.retired &&
+                      !_sourceDisabledByUser(
+                        source,
+                        context.read<SettingsProvider>(),
+                      ),
+                )
                 .map(
                   (source) => Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),
@@ -2232,7 +2256,12 @@ class AddAppPageState extends State<AddAppPage> {
                               (s) =>
                                   // Not a retired source (D19), unless it's
                                   // the one the URL already picked.
-                                  (s.allowOverride && !s.retired) ||
+                                  (s.allowOverride &&
+                                      !s.retired &&
+                                      !_sourceDisabledByUser(
+                                        s,
+                                        context.read<SettingsProvider>(),
+                                      )) ||
                                   (pickedSource != null &&
                                       pickedSource.runtimeType ==
                                           s.runtimeType),

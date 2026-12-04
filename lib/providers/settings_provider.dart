@@ -2062,6 +2062,35 @@ class SettingsProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Master switch for the APKMirror source (Settings → Source-specific).
+  ///
+  /// Off: APKMirror is not offered for adding, searching or swapping, its
+  /// store-availability lookup and bulk-scan checks are skipped, and update
+  /// checks of apps already tracked from it fail fast instead of hitting the
+  /// site. The tracked entries stay in place, so turning it back on resumes
+  /// them unchanged.
+  bool get enableApkMirrorSource {
+    return prefs?.getBool('enableApkMirrorSource') ?? true;
+  }
+
+  set enableApkMirrorSource(bool val) {
+    prefs?.setBool('enableApkMirrorSource', val);
+    notifyListeners();
+  }
+
+  /// Whether the app page probes play.google.com for a listing of the package.
+  ///
+  /// The probe is a HEAD request per app page; off skips it and hides the
+  /// resulting Play Store chip, without touching any other store's lookups.
+  bool get checkPlayStoreAvailability {
+    return prefs?.getBool('checkPlayStoreAvailability') ?? true;
+  }
+
+  set checkPlayStoreAvailability(bool val) {
+    prefs?.setBool('checkPlayStoreAvailability', val);
+    notifyListeners();
+  }
+
   /// Fixed file name (without `.json`) for auto-exports, overwritten each time
   /// so sync tools see one file (upstream #2343). Null keeps the timestamped
   /// `-auto.json` names. Sanitised on read too, as an imported value never

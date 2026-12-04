@@ -228,6 +228,10 @@ class BulkAddWidgetState extends State<BulkAddWidget> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _appsProvider = context.read<AppsProvider>();
+    // A source switched off in Settings → Source-specific is not scanned.
+    if (!context.read<SettingsProvider>().enableApkMirrorSource) {
+      _selectedStores.remove('APKMirror');
+    }
     if (_firstBuild) {
       _firstBuild = false;
       _loadInstalledAppsAfterEntranceTransition();
@@ -361,30 +365,37 @@ class BulkAddWidgetState extends State<BulkAddWidget> {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(
-        children: _configurableBulkStores.map((store) {
-          final selected = _selectedStores.contains(store);
-          return Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: FilterChip(
-              avatar: StoreSourceChipAvatar(
-                host: _hostForBulkSourceBadge(store, ''),
-                size: 16,
-              ),
-              showCheckmark: false,
-              label: Text(store),
-              selected: selected,
-              onSelected: (v) {
-                setState(() {
-                  if (v) {
-                    _selectedStores.add(store);
-                  } else {
-                    _selectedStores.remove(store);
-                  }
-                });
-              },
-            ),
-          );
-        }).toList(),
+        children: _configurableBulkStores
+            .where(
+              (store) =>
+                  store != 'APKMirror' ||
+                  context.read<SettingsProvider>().enableApkMirrorSource,
+            )
+            .map((store) {
+              final selected = _selectedStores.contains(store);
+              return Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilterChip(
+                  avatar: StoreSourceChipAvatar(
+                    host: _hostForBulkSourceBadge(store, ''),
+                    size: 16,
+                  ),
+                  showCheckmark: false,
+                  label: Text(store),
+                  selected: selected,
+                  onSelected: (v) {
+                    setState(() {
+                      if (v) {
+                        _selectedStores.add(store);
+                      } else {
+                        _selectedStores.remove(store);
+                      }
+                    });
+                  },
+                ),
+              );
+            })
+            .toList(),
       ),
     );
   }
